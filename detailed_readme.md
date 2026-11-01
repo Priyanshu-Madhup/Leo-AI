@@ -1,6 +1,6 @@
 # Leo — detailed project guide
 
-This file is written so that a person or an AI assistant can understand the whole project **without reading the source first**. It covers what Leo is, how it is built, every file's job, every command and event, every setting, how to run and test it, the safety rules, the conventions, and what is not built yet. Keep it up to date when you change behaviour. **Current version: 3.8.4.**
+This file is written so that a person or an AI assistant can understand the whole project **without reading the source first**. It covers what Leo is, how it is built, every file's job, every command and event, every setting, how to run and test it, the safety rules, the conventions, and what is not built yet. Keep it up to date when you change behaviour. **Current version: 3.9.0.**
 
 > Project root: `P:\Leo\siri-orb` (the app; it is the root of the GitHub repo `Priyanshu-Madhup/Leo-AI`). `README.md` is the short user-facing page (install, release steps). One level up, `P:\Leo\Leo_ Functionalities.excalidraw` is the original feature diagram.
 
@@ -20,7 +20,7 @@ Switching between the two modes plays a screen-style animation (minimise: the or
 ### Look and feel rules (do not break these)
 
 - **Monochrome only: black, white, grey, metal.** No coloured accents anywhere (the orb is a chrome sphere; state shows as brightness and pace, never hue).
-- **Never show technical terms to the user.** Tool rows say "Searching the web", "Checking Gmail", "Sending an email" — never tool names, server names, search-engine names or "MemoryLake". The system prompt also tells the model not to mention them.
+- **Never show technical terms to the user.** Tool rows say "Searching the web", "Checking Gmail", "Sending an email" — never tool names, server names, search-engine names or "Mem0". The system prompt also tells the model not to mention them.
 - Replies are Markdown, typed out character by character.
 
 ---
@@ -33,7 +33,7 @@ Switching between the two modes plays a screen-style animation (minimise: the or
 | Frontend | **Vanilla TypeScript + Vite** (no UI framework). Plain DOM, CSS, one WebGL canvas. Vite dev server on **port 1420, strict**. |
 | Backend | Rust (edition 2021): `reqwest` (rustls), `tokio`, `serde`/`serde_json`, `chrono`, `regex`, `window-vibrancy` (acrylic blur), `tauri-plugin-opener`, `tauri-plugin-updater`, `tauri-plugin-global-shortcut`, `rusqlite` (SQLite, bundled), `xcap` + `image` + `base64` (screen capture), `windows-sys` (one-call window moves). |
 | LLM | **OpenRouter** (`https://openrouter.ai/api/v1/chat/completions`) — the only model provider. Chat and tool calling go through it. |
-| Memory | **MemoryLake** REST API (`https://app.memorylake.ai/openapi/memorylake/api/v3`). |
+| Memory | **Mem0 open source**, running **on this device** as a small Python service (`resources/memory_server.py`, started through `uv`): Qdrant on disk for the facts, FastEmbed (`BAAI/bge-small-en-v1.5`) for vectors. |
 | Web search | **Tavily** (`https://api.tavily.com/search`). |
 | Storage | **SQLite** file `leo.db` for chat history (section 20), on the user's device only. |
 | Google | Community MCP server **`workspace-mcp@2.0.1`** run through `uvx` (needs `uv`/Python installed). |
@@ -57,7 +57,6 @@ cargo test                  # offline unit tests
 Live tests (ignored by default, need real keys in environment variables, never commit keys):
 
 ```
-MEMORYLAKE_KEY=...  cargo test live_recall  -- --ignored --nocapture
 TAVILY_KEY=...      cargo test live_search  -- --ignored --nocapture
 ```
 
@@ -76,7 +75,7 @@ Open the app → ⚙ (settings) in the top bar. A **Settings window** opens over
 | Section | Fields | Notes |
 |---|---|---|
 | AI model | OpenRouter API key (link: openrouter.ai/keys), Model name (link: models list filtered to tool support), and under *Advanced* an optional Planner model and Checker model | **Key and model required.** The model must support **tool calling**. |
-| Long-term memory | MemoryLake API key (link: app.memorylake.ai) | Optional. The URL is **hardcoded** to `https://app.memorylake.ai` (no URL field). |
+| Long-term memory | One switch, "Remember things about me" (on by default) | No key: it reuses the AI model key and model. The chip shows "On this device", "Getting ready…" or "Couldn't start". First start downloads Python packages and a ~100 MB embedding model. |
 | Web search | Tavily API key (link: app.tavily.com/home) | Optional. Without it `web_search` is not offered. |
 | Google | **Your Google account email** (stored as `leo.google.email`) | The Google tools act on the user's own account, so the backend needs their address (`mcp_set_inject`). The connection itself is configured in `mcp.json` (section 9); on a fresh install that file is written automatically (section 16). The Google Cloud app is published (In production), so any Google account can sign in. |
 | Appearance | Blur behind window, Window transparency (0–100%) | 0% = solid dark panel, 100% = only the blur/clear glass. Default 90%. |
@@ -85,9 +84,9 @@ No base URLs are ever asked for; only API keys. The status chips (AI model, memo
 
 ### Local storage keys (frontend, per WebView)
 
-`leo.openrouter.apiKey`, `leo.openrouter.model`, `leo.openrouter.plannerModel`, `leo.openrouter.verifierModel`, `leo.memorylake.apiKey`, `leo.tavily.key`, `leo.google.email`, `leo.mode` ("full"/"widget"), `leo.blur` ("1"/"0"), `leo.transparency` (0–100), `leo.shortcut` (global key combination), `leo.setupShown` (the first-launch flight has played), `leo.lastVersion` (last version whose What's new was shown, section 22).
+`leo.openrouter.apiKey`, `leo.openrouter.model`, `leo.openrouter.plannerModel`, `leo.openrouter.verifierModel`, `leo.memory.enabled` ("0" turns memory off), `leo.tavily.key`, `leo.google.email`, `leo.mode` ("full"/"widget"), `leo.blur` ("1"/"0"), `leo.transparency` (0–100), `leo.shortcut` (global key combination), `leo.setupShown` (the first-launch flight has played), `leo.lastVersion` (last version whose What's new was shown, section 22).
 
-API keys live only in WebView local storage and in Rust memory at runtime. At startup the frontend pushes the MemoryLake and Tavily keys to Rust (`memory_configure`, `web_configure`) **only if non-empty**, so a reload can never switch them off; only an explicit Save can. The OpenRouter key and model are passed on every `agent_run` call.
+API keys live only in WebView local storage and in Rust memory at runtime. At startup the frontend pushes the Tavily key (`web_configure`) **only if non-empty**, and the memory switch with the AI key and model (`memory_configure`), so a reload can never switch them off; only an explicit Save can. The OpenRouter key and model are passed on every `agent_run` call.
 
 ### Files outside the project (Windows)
 
@@ -164,13 +163,13 @@ Everything uses the main model by default. Settings → AI model → *Advanced* 
    3. The **verifier** checks that step. **Pass** → next step. **Fail** → retry up to 2 times with the verifier's reason as feedback, **unless the step already changed something** (an approved write), in which case it is not repeated.
    4. If a step still fails, or the verifier flags `replan`, the planner **rewrites the remaining steps** from what actually happened (finished work is never redone). At most **2 plan edits** per request; then the job stops and the final reply says what was done and what wasn't.
    5. A final model call writes the user-facing answer from the verified results.
-6. **Inside every agent loop** (`agent::run_agent`, ≤ 8 rounds): build prompt (role + memory section if MemoryLake is set + web section for the utility agent) → call OpenRouter (retries) → if the reply has no tool calls it is the answer (an empty reply is nudged once, then a polite fallback) → otherwise for each tool call: refuse it if the agent isn't allowed it; refuse **cut-off arguments before anything is shown** (§13); `ask_user` → question card; `ask_<agent>` → run that agent; otherwise approval card if needed, then execute, emit `tool_start`/`tool_result`, and feed the result back.
+6. **Inside every agent loop** (`agent::run_agent`, ≤ 8 rounds): build prompt (role + memory section if Mem0 is set + web section for the utility agent) → call OpenRouter (retries) → if the reply has no tool calls it is the answer (an empty reply is nudged once, then a polite fallback) → otherwise for each tool call: refuse it if the agent isn't allowed it; refuse **cut-off arguments before anything is shown** (§13); `ask_user` → question card; `ask_<agent>` → run that agent; otherwise approval card if needed, then execute, emit `tool_start`/`tool_result`, and feed the result back.
 7. The reply returns to the frontend: shown as Markdown and **typed out** while the orb ripples to the rhythm of the text. The conversation history stores only the user's messages and Leo's final replies (tool traffic stays inside the run).
 8. **Memory pass** (reflection.rs) runs in the background (see §10), told which facts were already saved.
 
 **Cancellation:** `agent_cancel` bumps the turn counter; every loop, the planner and card waits notice at their next checkpoint and return `"cancelled"`, which the frontend ignores. The frontend calls it when a new message is sent while one is running.
 
-**Conversation memory vs. long-term memory:** the in-process history (last 40 messages) and rolling summary are rebuilt from the saved chat when it is reopened (section 20); **New chat** starts a fresh one. Long-term facts live in MemoryLake. The request time limit is 10 minutes (time spent waiting for the user does not count).
+**Conversation memory vs. long-term memory:** the in-process history (last 40 messages) and rolling summary are rebuilt from the saved chat when it is reopened (section 20); **New chat** starts a fresh one. Long-term facts live in Mem0. The request time limit is 10 minutes (time spent waiting for the user does not count).
 
 ---
 
@@ -189,7 +188,7 @@ Everything uses the main model by default. Settings → AI model → *Advanced* 
 | `interact.rs` | `InteractState` (pending cards), `ask_user` and `approve`, `agent_answer` command. |
 | `tools.rs` | Built-in tool schemas and execution, `definitions()`, `present()` (plain-language title/detail/brand for UI), `is_side_effect`, `returns_untrusted_content`, Start-Menu app launcher. |
 | `mcp.rs` | Minimal MCP stdio client (JSON-RPC 2.0 over newline-delimited stdout/stdin), config loading, tool listing/calling, sign-in-link opener, `mcp_status`. |
-| `memory.rs` | MemoryLake client: config, bootstrap, `remember`, `recall`, recent-facts cache. |
+| `memory.rs` | Local memory: starts and talks to the Python memory service (`remember`, `recall`, `memory_status`). |
 | `web.rs` | Tavily `search`, safe page reader `fetch`, `WebState` (key). |
 | `reflection.rs` | After-reply memory pass. |
 | `openrouter.rs` | Shared HTTP client, `post_chat` with retry/backoff. |
@@ -208,7 +207,7 @@ Everything uses the main model by default. Settings → AI model → *Advanced* 
 | `agent_cancel` | – | Cancel the running turn. |
 | `agent_reset` | – | Cancel and clear history (New chat). |
 | `agent_answer` | `id, payload` | Answer a card. Ask: `{text}`. Approval: `{allow, note?}`. |
-| `memory_configure` / `memory_is_configured` | `apiKey` / – | Set/read the MemoryLake key (the URL is a constant in `memory.rs`). |
+| `memory_configure` / `memory_is_configured` / `memory_status` | `enabled, apiKey, model` / – / – | Turn memory on or off (with the chat key and model) / is it on / `off`, `starting`, `ready` or `error: ...`. |
 | `web_configure` / `web_is_configured` | `apiKey` / – | Set/read Tavily key. |
 | `mcp_status` | – | List MCP servers with state (`starting`/`ready`/`error`) and, if a required setting is missing, `needs` (e.g. `user_google_email`). |
 | `mcp_set_inject` | `key, value` | Set a value that fills an `inject` entry (the user's Google email). Wins over the file; empty removes it. |
@@ -245,8 +244,8 @@ Other events: `screen://prepare` / `screen://done` (screenshot shrink and reopen
 | `open_app` | – | Matches Start Menu shortcuts by name and opens by path (never through a shell). |
 | `web_search` | Tavily key | Returns a summary plus titles/links/snippets. Optional `topic: "news"`. Offered to every agent (limit 5 per request). |
 | `fetch_page` | – | Reads a public page as text (truncated). Refuses localhost/private/link-local addresses, checks every redirect hop, 1.5 MB / 6,000-char caps. |
-| `recall_memory` | MemoryLake | Search facts/documents. |
-| `remember` | MemoryLake | Save one fact. |
+| `recall_memory` | memory on | Search saved facts. |
+| `remember` | memory on | Save one fact. |
 
 Plus every MCP tool, named `<server>__<tool>` (e.g. `google__search_gmail_messages`).
 
@@ -327,12 +326,13 @@ To add another MCP server: add an entry to `mcp.json` (stdio command + args + en
 
 ---
 
-## 10. Memory (MemoryLake)
+## 10. Memory (Mem0)
 
-- Concepts: a **workspace** (the account's default), an **actor** (the key owner's HUMAN actor), a **project** `leo-memory` (created on first use), and **conversations**. Facts are stored per project, so they outlive any one conversation.
-- **Writing**: `remember` appends a message to a conversation; MemoryLake extracts facts asynchronously (≈15–20 s until searchable). The API only allows appending to the current head message, so **each app session creates its own conversation** (`leo-<unix-nanos>`) and chains messages by `parent_message_id` (first message: `null`). On an append error it starts a fresh conversation once.
-- **Reading**: `recall` → `POST /workspaces/{id}/memories/search {query, top_k: 8}`. Facts saved in the last **10 minutes** are also kept in a local list and appended to every recall as "Just saved (still being indexed)", so a lookup right after saving works.
-- **Tools only exist when a key is set**, and the memory section of the system prompt is only sent then.
+- **Local by design**: Leo starts `resources/memory_server.py` (embedded in the app, written to `%APPDATA%\com.priyanshu-madhup.siri-orb\memory\`) with `uv run --no-project --python 3.12 --with mem0ai==2.2.1 --with fastembed==0.9.1`. It listens on `127.0.0.1` on a free port and needs a per-run token (`X-Leo-Token`). The app sends its settings as one JSON line on stdin (so the key is never on a command line); the service exits when stdin closes, and the process is also killed with the app. Facts live in `memory\data\` (Qdrant on disk + SQLite history). **Fact text and search stay on the device**; the only outbound call is Mem0's extraction step ("which facts are in this message"), sent through OpenRouter with the chat key and model, like the rest of Leo. Telemetry is off.
+- Every memory belongs to one fixed user id (`leo-user`), so facts outlive any conversation. Switched from MemoryLake (3.9.0); nothing was migrated (fresh start).
+- **Writing**: `remember` posts the fact to the service (`/add`); extraction is synchronous, so it is searchable right away. **Reading**: `recall` posts to `/search` (top 8). No separate recent-facts list any more.
+- **Start-up**: `memory_configure` (called at launch and after Save) starts the service in the background; the first run installs packages and downloads the embedding model (a few minutes), later runs take seconds. Calls made meanwhile wait for the start (up to 10 minutes). A different key, model or switch restarts it. A failed start shows in the Settings chip and in the tool error.
+- **Tools only exist when memory is on**, and the memory section of the system prompt is only sent then.
 - **After-reply memory pass** (`reflection.rs`): after **every** exchange a background call (same model, max 4 steps, only `recall_memory`/`remember`) decides what to save: durable facts about the user, corrections (supersede old facts), written as first-person sentences; never secrets, small talk, or anything that came from email/files/web. If the turn was **tainted**, the assistant's reply is withheld from this pass (only the user's own words are shown). It is told which facts were already saved mid-turn. Its tool rows ("Checking memory", "Saving to memory") appear in the chat after the reply.
 
 ---
@@ -382,7 +382,7 @@ The Rust side decides the keys (`Brand { keys[], icon }` in `tools::present`); t
 
 ## 14. Status
 
-**Built and working**: orb + full/widget modes (drag, remembered position), glass window with blur and a transparency slider, a Settings window with key links and status, text chat with Markdown + typewriter, the multi-agent system (orchestrator, planner, verifier, utility agent, Google agent with 7 sub-agents), question/approval cards, MCP client + Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts), MemoryLake memory with after-reply memory pass, Tavily web search + safe page reader, brand-logo rows, retries, streaming replies, global shortcut, silent updates, screen vision, shared date/time/location, SQLite chat history with a sidebar and model-written names, What's new notes, and the screen-style minimise/open animations.
+**Built and working**: orb + full/widget modes (drag, remembered position), glass window with blur and a transparency slider, a Settings window with key links and status, text chat with Markdown + typewriter, the multi-agent system (orchestrator, planner, verifier, utility agent, Google agent with 7 sub-agents), question/approval cards, MCP client + Google Workspace (Gmail, Calendar, Drive, Docs, Sheets, Slides, Contacts), Mem0 memory with after-reply memory pass, Tavily web search + safe page reader, brand-logo rows, retries, streaming replies, global shortcut, silent updates, screen vision, shared date/time/location, SQLite chat history with a sidebar and model-written names, What's new notes, and the screen-style minimise/open animations.
 
 **Not built yet**: "always allow" for approvals (or an opt-in auto-approve for Google Docs writes); browser-control and filesystem MCP servers; a settings UI for MCP servers (config is a file); a forget-memory tool; search/export of chat history; Google token refresh handling beyond the 7-day Testing-mode limit.
 
@@ -513,6 +513,7 @@ GitHub repository secrets used: `TAURI_SIGNING_PRIVATE_KEY` (required), `TAURI_S
 
 ## 25. Version history (high level)
 
+- **3.9.0**: memory now runs on this device (section 10); no memory key needed, one switch in Settings.
 - **3.8.4**: chat search in the sidebar (section 20), history button moved to the top-left (the status text was removed), scrolling prompt markers, new Google Docs writing flow (section 31).
 - **3.8.3**: scroll-down arrow, prompt navigator (section 30), smooth multi-line message bar, orb ripple rings removed.
 - **3.8.2**: calendar approval can be turned off (section 29); the voice no longer reads emoji or icon names.

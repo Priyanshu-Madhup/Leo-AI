@@ -12,7 +12,7 @@ use crate::session::SessionInfo;
 use crate::web::WebState;
 
 /// Tool schemas in OpenAI function-calling format. Memory tools are only
-/// offered once a MemoryLake key is configured.
+/// offered once a Mem0 key is configured.
 pub fn definitions(app: &AppHandle, memory_enabled: bool) -> serde_json::Value {
     let mut tools = base_definitions();
     if memory_enabled {

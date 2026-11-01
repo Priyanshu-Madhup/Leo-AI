@@ -217,7 +217,7 @@ fn set_status(app: &AppHandle, name: &str, state: &str, tools: usize, message: &
 
 /// The `uv` program shipped inside the installer, if present. (`uvx` is just
 /// `uv tool run`.) Development builds fall back to whatever is on the PATH.
-fn bundled_uv(app: &AppHandle) -> Option<PathBuf> {
+pub(crate) fn bundled_uv(app: &AppHandle) -> Option<PathBuf> {
     let dir = app.path().resource_dir().ok()?;
     ["resources/uv.exe", "uv.exe"].iter().map(|p| dir.join(p)).find(|p| p.exists())
 }

@@ -204,19 +204,11 @@
                 <h3>Long-term memory</h3>
                 <span class="chip-status" id="chip-memory"></span>
               </div>
-              <p class="hint">Lets Leo remember facts about you between chats.</p>
-              <div class="field">
-                <div class="field-head">
-                  <label for="memory-key">MemoryLake API key</label>
-                  <a class="get-key" href="https://app.memorylake.ai" data-ext>Get a key</a>
-                </div>
-                <div class="secret">
-                  <input id="memory-key" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" />
-                  <button type="button" class="reveal" data-target="memory-key" aria-label="Show or hide the key">
-                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
-                  </button>
-                </div>
-              </div>
+              <p class="hint">Lets Leo remember facts about you between chats. Memories are stored and searched on this computer; only the short note-taking step uses your AI model. The first start downloads about 100 MB.</p>
+              <label class="toggle-row" for="memory-toggle">
+                <span>Remember things about me</span>
+                <input id="memory-toggle" type="checkbox" />
+              </label>
             </section>
 
             <section class="group">

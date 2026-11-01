@@ -459,6 +459,7 @@ pub fn run() {
             interact::agent_answer,
             memory::memory_configure,
             memory::memory_is_configured,
+            memory::memory_status,
             web::web_configure,
             web::web_is_configured,
             mcp::mcp_status,

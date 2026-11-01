@@ -10,6 +10,13 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.9.0",
+    features: [
+      "Leo's memory now lives on your computer: what it remembers about you is stored and searched on your device, and no memory key is needed",
+      "A new \"Remember things about me\" switch in Settings turns memory on or off. The first start takes a few minutes to get ready",
+    ],
+  },
+  {
     version: "3.8.4",
     features: [
       "Search your chats: tap the magnifier in the Chats list and type a word; it finds chats by name or by anything said in them",

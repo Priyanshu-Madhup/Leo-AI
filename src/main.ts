@@ -17,7 +17,7 @@ const STORAGE_KEY = "leo.openrouter.apiKey";
 const STORAGE_MODEL = "leo.openrouter.model";
 const STORAGE_PLANNER_MODEL = "leo.openrouter.plannerModel";
 const STORAGE_VERIFIER_MODEL = "leo.openrouter.verifierModel";
-const STORAGE_MEMORY_KEY = "leo.memorylake.apiKey";
+const STORAGE_MEMORY_ON = "leo.memory.enabled"; // on unless set to "0"
 const STORAGE_SEARCH_KEY = "leo.tavily.key";
 const STORAGE_GOOGLE_EMAIL = "leo.google.email";
 const STORAGE_MODE = "leo.mode";
@@ -60,7 +60,7 @@ const apiKeyInput = document.querySelector<HTMLInputElement>("#api-key")!;
 const modelInput = document.querySelector<HTMLInputElement>("#model-name")!;
 const plannerModelInput = document.querySelector<HTMLInputElement>("#planner-model")!;
 const verifierModelInput = document.querySelector<HTMLInputElement>("#verifier-model")!;
-const memoryKeyInput = document.querySelector<HTMLInputElement>("#memory-key")!;
+const memoryToggle = document.querySelector<HTMLInputElement>("#memory-toggle")!;
 const searchKeyInput = document.querySelector<HTMLInputElement>("#search-key")!;
 const googleEmailInput = document.querySelector<HTMLInputElement>("#google-email")!;
 const shortcutInput = document.querySelector<HTMLInputElement>("#shortcut-input")!;
@@ -132,10 +132,12 @@ async function configureSearch(force = false) {
   await invoke("web_configure", { apiKey: key });
 }
 
-async function configureMemory(force = false) {
-  const key = localStorage.getItem(STORAGE_MEMORY_KEY) ?? "";
-  if (!force && !key) return;
-  await invoke("memory_configure", { apiKey: key });
+async function configureMemory() {
+  await invoke("memory_configure", {
+    enabled: localStorage.getItem(STORAGE_MEMORY_ON) !== "0",
+    apiKey: getApiKey(),
+    model: getModel(),
+  });
 }
 
 // The Google tools act on the signed-in user's own account, so the backend
@@ -1105,12 +1107,17 @@ function setChip(el: HTMLElement, on: boolean, onText: string, offText: string) 
 async function refreshStatus() {
   setChip(chipAi, Boolean(getApiKey() && getModel()), "Ready", "Needs a key and a model");
   try {
-    const [memoryReady, searchReady, servers] = await Promise.all([
-      invoke<boolean>("memory_is_configured"),
+    const [memoryState, searchReady, servers] = await Promise.all([
+      invoke<string>("memory_status"),
       invoke<boolean>("web_is_configured"),
       invoke<McpServerStatus[]>("mcp_status"),
     ]);
-    setChip(chipMemory, memoryReady, "Connected", "Not set");
+    setChip(
+      chipMemory,
+      memoryState === "ready",
+      "On this device",
+      memoryState === "starting" ? "Getting ready…" : memoryState.startsWith("error") ? "Couldn't start" : "Off",
+    );
     setChip(chipSearch, searchReady, "Connected", "Not set");
     const google = servers.find((s) => s.name === "google");
     if (!google) setChip(chipGoogle, false, "", "Not set up");
@@ -1202,11 +1209,11 @@ function fillSettings() {
   modelInput.value = getModel();
   plannerModelInput.value = getPlannerModel();
   verifierModelInput.value = getVerifierModel();
-  memoryKeyInput.value = localStorage.getItem(STORAGE_MEMORY_KEY) ?? "";
+  memoryToggle.checked = localStorage.getItem(STORAGE_MEMORY_ON) !== "0";
   searchKeyInput.value = localStorage.getItem(STORAGE_SEARCH_KEY) ?? "";
   googleEmailInput.value = localStorage.getItem(STORAGE_GOOGLE_EMAIL) ?? "";
   // Keys start hidden each time the window opens.
-  for (const input of [apiKeyInput, memoryKeyInput, searchKeyInput]) input.type = "password";
+  for (const input of [apiKeyInput, searchKeyInput]) input.type = "password";
 }
 
 // ---------- profile (a second tab inside the settings window) ----------
@@ -1396,7 +1403,7 @@ saveBtn.addEventListener("click", async () => {
   localStorage.setItem(STORAGE_MODEL, modelInput.value.trim());
   localStorage.setItem(STORAGE_PLANNER_MODEL, plannerModelInput.value.trim());
   localStorage.setItem(STORAGE_VERIFIER_MODEL, verifierModelInput.value.trim());
-  localStorage.setItem(STORAGE_MEMORY_KEY, memoryKeyInput.value.trim());
+  localStorage.setItem(STORAGE_MEMORY_ON, memoryToggle.checked ? "1" : "0");
   localStorage.setItem(STORAGE_SEARCH_KEY, searchKeyInput.value.trim());
   localStorage.setItem(STORAGE_GOOGLE_EMAIL, googleEmailInput.value.trim());
   try {
@@ -1411,7 +1418,7 @@ saveBtn.addEventListener("click", async () => {
       settingsStatus.textContent = errorMessage(err);
       return;
     }
-    await Promise.all([configureSearch(true), configureMemory(true), configureGoogleEmail(true)]);
+    await Promise.all([configureSearch(true), configureMemory(), configureGoogleEmail(true)]);
   } catch (err) {
     settingsStatus.textContent = errorMessage(err);
     return;

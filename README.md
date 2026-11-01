@@ -15,7 +15,7 @@ Leo updates itself: when a newer release is published, the next time you open th
 | Feature | What you need |
 |---|---|
 | AI model | OpenRouter API key and a model name (required) |
-| Long-term memory | MemoryLake API key |
+| Long-term memory | Runs on your PC, no key (just a switch) |
 | Web search | Tavily API key |
 | Google (Gmail, Calendar, Drive, ...) | Your Google email in Settings; Leo opens a Google sign-in in your browser the first time it needs it |
 
