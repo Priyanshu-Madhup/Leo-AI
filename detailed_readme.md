@@ -1,6 +1,6 @@
 # Leo — detailed project guide
 
-This file is written so that a person or an AI assistant can understand the whole project **without reading the source first**. It covers what Leo is, how it is built, every file's job, every command and event, every setting, how to run and test it, the safety rules, the conventions, and what is not built yet. Keep it up to date when you change behaviour. **Current version: 3.9.0.**
+This file is written so that a person or an AI assistant can understand the whole project **without reading the source first**. It covers what Leo is, how it is built, every file's job, every command and event, every setting, how to run and test it, the safety rules, the conventions, and what is not built yet. Keep it up to date when you change behaviour. **Current version: 3.9.1.**
 
 > Project root: `P:\Leo\siri-orb` (the app; it is the root of the GitHub repo `Priyanshu-Madhup/Leo-AI`). `README.md` is the short user-facing page (install, release steps). One level up, `P:\Leo\Leo_ Functionalities.excalidraw` is the original feature diagram.
 
@@ -513,6 +513,7 @@ GitHub repository secrets used: `TAURI_SIGNING_PRIVATE_KEY` (required), `TAURI_S
 
 ## 25. Version history (high level)
 
+- **3.9.1**: the voice keeps one steady style for every spoken piece (section 26).
 - **3.9.0**: memory now runs on this device (section 10); no memory key needed, one switch in Settings.
 - **3.8.4**: chat search in the sidebar (section 20), history button moved to the top-left (the status text was removed), scrolling prompt markers, new Google Docs writing flow (section 31).
 - **3.8.3**: scroll-down arrow, prompt navigator (section 30), smooth multi-line message bar, orb ripple rings removed.
@@ -548,7 +549,7 @@ Voice is an **input/output layer around the existing text path**. There is one b
 | `voice/audioPlayer.ts` | One persistent speaker path. Chunks scheduled back to back (`nextAt`); every chunk has an **epoch**, `flush(epoch)` stops everything and rejects older audio. Output goes AudioContext → MediaStreamDestination → hidden `<audio>` so the browser's echo canceller can see it. `level()`/`bands()` read the real output (the orb follows it). |
 | `voice/vad.ts` | Silero v5 through `@ricky0123/vad-web`. Mic requested with echo cancellation, noise suppression, auto gain; reconnects if the mic vanishes. Model/worklet from `public/vad/` (copied by `scripts/copy-voice-assets.mjs` before dev and build; git-ignored); the ONNX runtime is a bundled `?url` asset. |
 | `voice/stt.ts`, `stt.worker.ts` | Whisper (`onnx-community/whisper-base.en`) in a worker, WebGPU with wasm fallback. One request at a time; a newer partial replaces a waiting one; finals go first. Partials are throttled so previews never keep the worker busy. |
-| `voice/tts.ts`, `tts.worker.ts` | Kokoro (`Kokoro-82M-v1.0-ONNX`, voice `af_heart`, key `leo.voice.name`) in a worker, WebGPU fp32 with wasm q8 fallback. Yields PCM per piece; `cancel()` ends running work. **kokoro-js only ends a stream when its splitter is closed** (`closedText()` does this); passing a plain string hangs. |
+| `voice/tts.ts`, `tts.worker.ts` | Kokoro (`Kokoro-82M-v1.0-ONNX`, voice `af_heart`, key `leo.voice.name`) in a worker, WebGPU fp32 with wasm q8 fallback. Yields PCM per piece; `cancel()` ends running work. **Steady voice:** kokoro-js picks the voice style from the token count of each piece, so short pieces sounded like another voice; the worker overrides `generate_from_ids` to always use the style for `STYLE_TOKENS` (50) tokens. **kokoro-js only ends a stream when its splitter is closed** (`closedText()` does this); passing a plain string hangs. |
 | `voice/sentenceChunker.ts` | Streaming sentences: no abbreviation/decimal/list-number splits, fenced code dropped, long run-ons split at a comma, the **first chunk may end at a comma** (about 22 characters) so speech starts sooner. |
 | `voice/speechText.ts` | Markdown to speakable text ("1." becomes "First,"). The chat keeps the original. |
 | `voice/turnManager.ts` | `TurnManager` interface + heuristic: noise words/blank markers are not submitted; waits longer after a comma or dangling word ("and", "the", "um"). Replaceable by a learned model (Smart-Turn) without touching the runtime. |

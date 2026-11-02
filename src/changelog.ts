@@ -10,6 +10,12 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: "3.9.1",
+    features: [
+      "Leo's voice now sounds the same from the first word to the last, instead of changing between short and long sentences",
+    ],
+  },
+  {
     version: "3.9.0",
     features: [
       "Leo's memory now lives on your computer: what it remembers about you is stored and searched on your device, and no memory key is needed",

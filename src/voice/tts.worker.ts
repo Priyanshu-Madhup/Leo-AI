@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { Tensor } from "@huggingface/transformers";
 import { KokoroTTS, TextSplitterStream } from "kokoro-js";
 
 // Kokoro runs off the main thread; each sentence comes back as PCM pieces as
@@ -9,6 +10,56 @@ type Request =
   | { type: "load"; device?: "webgpu" | "wasm"; dtype?: "fp32" | "fp16" | "q8" | "q4" | "q4f16" }
   | { type: "synthesize"; job: number; text: string; voice?: string; speed?: number }
   | { type: "cancel"; upTo: number };
+
+/**
+ * Kokoro picks the voice style from a table by the length of each piece of
+ * text, so very short pieces (a first clause, a narration line) sound like a
+ * different voice from a full sentence. Every piece uses the style that a
+ * sentence of this many tokens gets, so the voice stays the same throughout.
+ */
+const STYLE_TOKENS = 50;
+const STYLE_DIM = 256;
+const SAMPLE_RATE = 24000;
+const voiceTables = new Map<string, Promise<Float32Array>>();
+
+/** The voice file is fetched (and cached by the browser) the way kokoro-js does it. */
+function voiceTable(voice: string): Promise<Float32Array> {
+  let table = voiceTables.get(voice);
+  if (!table) {
+    const url = `https://huggingface.co/${MODEL}/resolve/main/voices/${voice}.bin`;
+    table = (async () => {
+      try {
+        const cache = await caches.open("kokoro-voices");
+        const hit = await cache.match(url);
+        if (hit) return new Float32Array(await hit.arrayBuffer());
+        const response = await fetch(url);
+        await cache.put(url, response.clone());
+        return new Float32Array(await response.arrayBuffer());
+      } catch {
+        return new Float32Array(await (await fetch(url)).arrayBuffer());
+      }
+    })();
+    table.catch(() => voiceTables.delete(voice));
+    voiceTables.set(voice, table);
+  }
+  return table;
+}
+
+/** Makes every piece of text use the same fixed voice style. */
+function useSteadyStyle(model: KokoroTTS) {
+  type Ids = { dims: number[] };
+  (model as unknown as { generate_from_ids: unknown }).generate_from_ids = async (
+    ids: Ids,
+    { voice = "af_heart", speed = 1 }: { voice?: string; speed?: number } = {},
+  ) => {
+    const table = await voiceTable(voice);
+    const offset = STYLE_TOKENS * STYLE_DIM;
+    const style = new Tensor("float32", table.slice(offset, offset + STYLE_DIM), [1, STYLE_DIM]);
+    const input = { input_ids: ids, style, speed: new Tensor("float32", [speed], [1]) };
+    const { waveform } = await (model as unknown as { model(i: unknown): Promise<{ waveform: { data: Float32Array } }> }).model(input);
+    return { audio: waveform.data, sampling_rate: SAMPLE_RATE };
+  };
+}
 
 let tts: KokoroTTS | null = null;
 let loading: Promise<void> | null = null;
@@ -63,6 +114,7 @@ async function load(forced?: "webgpu" | "wasm", dtype?: "fp32" | "fp16" | "q8" |
     tts = null;
   }
   tts ??= await KokoroTTS.from_pretrained(MODEL, { dtype: dtype ?? "q8", device: "wasm", progress_callback });
+  useSteadyStyle(tts);
   note(`[leo voice] speech: running on ${forced ?? "auto"}`);
   note("[leo voice] speech: model loaded, warming up");
   // Warm-up so the first spoken sentence is not the one that pays for compilation.
