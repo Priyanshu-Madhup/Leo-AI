@@ -12,7 +12,9 @@ import { playWarp, type SpaceRun } from "./space";
 import { VoiceControl } from "./voiceControl";
 import { AttachmentTray, isImageFile, renderBubbleImages } from "./attachments";
 // Hermes gateway client
-import { createSession, listSessions, deleteSession, sessionMessages, streamChat, loadConfig, setConfig, ensureEngine, answerApproval, type ChatEvent } from "./hermes";
+import {
+  createSession, listSessions, deleteSession, sessionMessages, streamChat, loadConfig, setConfig, ensureEngine, answerApproval, type ChatEvent, spawnSubagent as _spawnSubagent, stopSubagent, type SubagentStatusEvent, type SubagentResultEvent,
+} from "./hermes";
 
 const STORAGE_KEY = "leo.openrouter.apiKey";
 const STORAGE_MODEL = "leo.openrouter.model";
@@ -200,6 +202,53 @@ function endUpdateWarp() {
 
 void listen<string>("app://updating", () => startUpdateWarp());
 void listen("app://update-failed", endUpdateWarp);
+
+// ---------- subagent Tauri event listeners ----------
+// The Rust backend emits these events when a subagent makes progress or completes.
+listen<SubagentStatusEvent>("subagent://status", (evt) => {
+  const status = evt.payload;
+  // First status message creates the row if it doesn't exist yet.
+  let state = subagentRows.get(status.id);
+  if (!state?.row) {
+    const newRow = buildSubagentRow(status.description);
+    newRow.dataset.subagentId = status.id;
+    subagentRows.set(status.id, { row: newRow, running: true });
+    messagesEl.insertBefore(newRow, typingEl);
+    document.body.classList.add("has-messages");
+    scrollToEnd();
+    state = subagentRows.get(status.id)!;
+  }
+  if (!state?.row) return;
+  const detailEl = state.row.querySelector(".tool-detail");
+  if (detailEl) {
+    // Show only the latest status word (avoid flooding).
+    const lines = status.status.split("\n");
+    const short = lines[lines.length - 1].trim();
+    if (short) detailEl.textContent = short;
+  }
+});
+
+listen<SubagentResultEvent>("subagent://done", (evt) => {
+  const result = evt.payload;
+  const state = subagentRows.get(result.id);
+  if (!state?.row) return;
+  state.running = false;
+  state.row.classList.remove("running");
+  state.row.classList.add("done");
+
+  const detailEl = state.row.querySelector(".tool-detail");
+  if (detailEl) {
+    const text = result.result.length > 300 ? `${result.result.slice(0, 300)}…` : result.result;
+    detailEl.textContent = `${text} (${result.duration_seconds.toFixed(0)}s)`;
+  }
+
+  const stopBtn = state.row.querySelector(".chip");
+  if (stopBtn instanceof HTMLButtonElement) {
+    stopBtn.disabled = true;
+    stopBtn.title = "Completed";
+    stopBtn.textContent = "✓";
+  }
+});
 
 // Development only: Ctrl+Shift+U previews the update flight and then the launch.
 if (import.meta.env.DEV) {
@@ -926,6 +975,60 @@ interface ToolRowState {
 }
 const toolRows = new Map<string, ToolRowState>();
 
+// ---------- subagent progress rows ----------
+// Each spawned subagent gets a collapsible row that shows its description,
+// current status, and final result — similar to tool rows but with the
+// process-icon styling and a stop button.
+interface SubagentRowState {
+  row?: HTMLDivElement;
+  running?: boolean;
+}
+const subagentRows = new Map<string, SubagentRowState>();
+
+/** Build the layers/process icon used for subagent rows. */
+const ICON_SUBAGENT =
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>';
+
+/** Render a subagent progress/status row in the chat. */
+function buildSubagentRow(description: string): HTMLDivElement {
+  const row = document.createElement("div");
+  row.className = "tool-step running";
+
+  const mark = document.createElement("div");
+  mark.className = "tool-logo";
+  mark.innerHTML = ICON_SUBAGENT;
+
+  const text = document.createElement("div");
+  text.className = "tool-text";
+
+  const heading = document.createElement("span");
+  heading.className = "tool-title";
+  heading.textContent = description;
+  text.append(heading);
+
+  // Status line — starts as just the description, updates live.
+  const detail = document.createElement("span");
+  detail.className = "tool-detail";
+  detail.textContent = "Starting…";
+  text.append(detail);
+
+  // Stop button.
+  const stopBtn = document.createElement("button");
+  stopBtn.type = "button";
+  stopBtn.className = "chip";
+  stopBtn.title = "Stop subagent";
+  stopBtn.textContent = "✕";
+  stopBtn.addEventListener("click", async () => {
+    await stopSubagent(row.dataset.subagentId ?? "")
+      .catch(() => {});
+    stopBtn.disabled = true;
+  });
+  text.append(stopBtn);
+
+  row.append(mark, text);
+  return row;
+}
+
 function finishToolRow(row: HTMLDivElement, result: ToolResultEvent) {
   row.classList.remove("running");
   row.classList.add(result.ok ? "done" : "failed");
@@ -1143,6 +1246,8 @@ function clearChat() {
   messagesEl.querySelectorAll(".msg, .tool-step, .card").forEach((el) => el.remove());
   pendingCard = null;
   toolRows.clear();
+  subagentRows.forEach((s) => s.row?.remove());
+  subagentRows.clear();
   document.body.classList.remove("has-messages");
   hideTyping();
   // Create a fresh Hermes session for the new chat.

@@ -38,6 +38,20 @@ export type ChatEvent =
   | { type: "completed"; content: string }
   | { type: "failed"; message: string };
 
+/** Event emitted when a subagent reports status progress. */
+export interface SubagentStatusEvent {
+  id: string;
+  description: string;
+  status: string;
+}
+
+/** Event emitted when a subagent finishes (success or failure). */
+export interface SubagentResultEvent {
+  id: string;
+  result: string;
+  duration_seconds: number;
+}
+
 let cfg: HermesConfig | null = null;
 
 /** Load /api/server info from the Rust backend via hermes_config(). */
@@ -196,4 +210,33 @@ async function readStream(body: ReadableStream<Uint8Array>, onEvent: (e: ChatEve
   }
   if (!completed) onEvent({ type: "completed", content: "" });
   return false;
+}
+
+// ---------- Subagent RPCs ----------
+
+/** Launch a background worker process. Returns the worker ID. */
+export async function spawnSubagent(
+  description: string,
+  goal: string,
+  timeoutMinutes = 10,
+): Promise<string> {
+  return invoke<string>("spawn_subagent", {
+    description,
+    goal,
+    timeoutMinutes,
+  });
+}
+
+/** Stop a running subagent by ID. */
+export async function stopSubagent(id: string): Promise<boolean> {
+  return invoke<boolean>("stop_subagent", { id });
+}
+
+/** List all tracked subagents (active + recently completed). */
+export async function listSubagents(): Promise<
+  Array<{ id: string; description: string; duration_seconds: number }>
+> {
+  return invoke<Array<{ id: string; description: string; duration_seconds: number }>>(
+    "list_subagents",
+  );
 }

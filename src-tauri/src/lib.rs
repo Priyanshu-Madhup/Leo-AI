@@ -445,6 +445,7 @@ fn set_shortcut(app: AppHandle, shortcut: String) -> Result<(), String> {
 
 // ---------- module declarations ----------
 mod updater;
+mod subagent;
 
 #[cfg(test)]
 mod glide_tests {
@@ -485,7 +486,10 @@ pub fn run() {
             fly_to_center,
             set_blur,
             set_shortcut,
-            updater::check_for_updates
+            updater::check_for_updates,
+            subagent::spawn_subagent,
+            subagent::stop_subagent,
+            subagent::list_subagents,
         ])
         .setup(|app| {
             let window = app.get_webview_window("main").expect("main window must exist");
