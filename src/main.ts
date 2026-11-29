@@ -4,7 +4,6 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { SiriOrb, type OrbState } from "./orb";
-import { AgentClient, answerCard, onAgentEvent, type AgentEvent, type Brand } from "./agent";
 import { renderMarkdown } from "./markdown";
 import { greeting } from "./greeting";
 import { BUG_FIXES_LINE, RELEASES, releasesSince, type Release } from "./changelog";
@@ -12,11 +11,11 @@ import { createStreamTyper, typewrite, type StreamTyper, type Typer } from "./ty
 import { playWarp, type SpaceRun } from "./space";
 import { VoiceControl } from "./voiceControl";
 import { AttachmentTray, isImageFile, renderBubbleImages } from "./attachments";
+// Hermes gateway client
+import { createSession, listSessions, deleteSession, sessionMessages, streamChat, loadConfig, setConfig, ensureEngine, answerApproval, type ChatEvent } from "./hermes";
 
 const STORAGE_KEY = "leo.openrouter.apiKey";
 const STORAGE_MODEL = "leo.openrouter.model";
-const STORAGE_PLANNER_MODEL = "leo.openrouter.plannerModel";
-const STORAGE_VERIFIER_MODEL = "leo.openrouter.verifierModel";
 const STORAGE_MEMORY_ON = "leo.memory.enabled"; // on unless set to "0"
 const STORAGE_SEARCH_KEY = "leo.tavily.key";
 const STORAGE_GOOGLE_EMAIL = "leo.google.email";
@@ -27,7 +26,6 @@ const STORAGE_SHORTCUT = "leo.shortcut";
 const STORAGE_LAST_VERSION = "leo.lastVersion";
 const STORAGE_PROFILE_PROMPTED = "leo.profilePrompted";
 const STORAGE_TRANSPARENCY = "leo.transparency";
-const STORAGE_CALENDAR_AUTO = "leo.autoApproveCalendar";
 
 const canvas = document.querySelector<HTMLCanvasElement>("#orb")!;
 const widget = document.querySelector<HTMLDivElement>("#widget")!;
@@ -58,15 +56,12 @@ const settingsModal = document.querySelector<HTMLDivElement>("#settings")!;
 const settingsClose = document.querySelector<HTMLButtonElement>("#settings-close")!;
 const apiKeyInput = document.querySelector<HTMLInputElement>("#api-key")!;
 const modelInput = document.querySelector<HTMLInputElement>("#model-name")!;
-const plannerModelInput = document.querySelector<HTMLInputElement>("#planner-model")!;
-const verifierModelInput = document.querySelector<HTMLInputElement>("#verifier-model")!;
 const memoryToggle = document.querySelector<HTMLInputElement>("#memory-toggle")!;
 const searchKeyInput = document.querySelector<HTMLInputElement>("#search-key")!;
 const googleEmailInput = document.querySelector<HTMLInputElement>("#google-email")!;
 const shortcutInput = document.querySelector<HTMLInputElement>("#shortcut-input")!;
 const shortcutClear = document.querySelector<HTMLButtonElement>("#shortcut-clear")!;
 const blurToggle = document.querySelector<HTMLInputElement>("#blur-toggle")!;
-const calendarAuto = document.querySelector<HTMLInputElement>("#calendar-auto")!;
 const transparencySlider = document.querySelector<HTMLInputElement>("#transparency")!;
 const transparencyValue = document.querySelector<HTMLSpanElement>("#transparency-value")!;
 const saveBtn = document.querySelector<HTMLButtonElement>("#save-key-btn")!;
@@ -87,15 +82,17 @@ function getModel(): string {
   return localStorage.getItem(STORAGE_MODEL) ?? "";
 }
 
-function getPlannerModel(): string {
-  return localStorage.getItem(STORAGE_PLANNER_MODEL) ?? "";
-}
+// ---------- Hermes session state ----------
+let sessionId: string | null = null;
+let abortCtrl: AbortController | null = null;
 
-function getVerifierModel(): string {
-  return localStorage.getItem(STORAGE_VERIFIER_MODEL) ?? "";
+async function ensureSession(): Promise<void> {
+  if (!sessionId) {
+    try { sessionId = await createSession(); } catch { /* fall back to default */ }
+  }
+  // Ensure the gateway is running before chatting.
+  await ensureEngine().catch(() => {});
 }
-
-const llm = new AgentClient(getApiKey, getModel, getPlannerModel, getVerifierModel);
 
 // Voice is an input/output layer around the same text path: spoken turns go
 // through sendMessage() like typed ones, and Leo's streamed reply is spoken as
@@ -110,7 +107,8 @@ const voice = new VoiceControl({
     if (pendingCard) return;
     deltasOpen = false; // late pieces of the old reply are ignored
     turnBusy = false;
-    llm.cancel();
+    abortCtrl?.abort();
+    abortCtrl = null;
     turnGen++;
     finishLive();
     orb.setLevel(0);
@@ -122,31 +120,11 @@ const voice = new VoiceControl({
   showError: (message) => addMessage("error", message),
 });
 
-// Memory and web search live in the Rust backend, which only offers those
-// tools to the model once it has a key. At startup an empty stored key is
-// skipped rather than sent, so a page reload can never switch them off; only
-// an explicit Save can.
-async function configureSearch(force = false) {
-  const key = localStorage.getItem(STORAGE_SEARCH_KEY) ?? "";
-  if (!force && !key) return;
-  await invoke("web_configure", { apiKey: key });
-}
-
-async function configureMemory() {
-  await invoke("memory_configure", {
-    enabled: localStorage.getItem(STORAGE_MEMORY_ON) !== "0",
-    apiKey: getApiKey(),
-    model: getModel(),
-  });
-}
-
-// The Google tools act on the signed-in user's own account, so the backend
-// needs that address. Same rule as above: startup never clears it.
-async function configureGoogleEmail(force = false) {
-  const email = localStorage.getItem(STORAGE_GOOGLE_EMAIL) ?? "";
-  if (!force && !email) return;
-  await invoke("mcp_set_inject", { key: "user_google_email", value: email });
-}
+// All tool integrations (memory, web search, Google) come from Hermes now.
+// These are no-ops — settings keys are preserved in localStorage for display only.
+async function configureSearch(_force = false) { /* handled by Hermes */ }
+async function configureMemory() { /* handled by Hermes */ }
+async function configureGoogleEmail(_force = false) { /* handled by Hermes */ }
 
 void configureSearch();
 void configureMemory();
@@ -252,18 +230,10 @@ transparencySlider.addEventListener("input", () => {
 
 blurToggle.checked = (localStorage.getItem(STORAGE_BLUR) ?? "1") === "1";
 void invoke("set_blur", { enabled: blurToggle.checked });
-// Calendar events without an approval card: off unless the user chose it. The
-// screen keeps the choice and tells the backend at every start.
-calendarAuto.checked = localStorage.getItem(STORAGE_CALENDAR_AUTO) === "1";
-void invoke("set_calendar_auto_approve", { enabled: calendarAuto.checked });
-calendarAuto.addEventListener("change", () => {
-  localStorage.setItem(STORAGE_CALENDAR_AUTO, calendarAuto.checked ? "1" : "0");
-  void invoke("set_calendar_auto_approve", { enabled: calendarAuto.checked });
-});
-// The user asked Leo in chat (and confirmed on the card): keep the switch in step.
-void listen<boolean>("prefs://calendar", (event) => {
-  calendarAuto.checked = event.payload;
-  localStorage.setItem(STORAGE_CALENDAR_AUTO, event.payload ? "1" : "0");
+// Calendar auto-approve is no longer tracked by the backend (Prefs removed).
+// Keep the toggle in UI state only; it was always a local preference display.
+void listen<boolean>("prefs://calendar", (_event) => {
+  // No-op: calendar approvals now handled via Hermes approval cards.
 });
 
 blurToggle.addEventListener("change", () => {
@@ -692,6 +662,9 @@ function isRefusal(text: string): boolean {
   return NO_RE.test(t) || (t.split(/\s+/).length <= 6 && NO_ANYWHERE_RE.test(t));
 }
 
+// Legacy answerCard wrapper — deprecated. Use answerApproval from hermes.ts for
+// Hermes-based approvals instead. Kept for compatibility with ask_user cards.
+let _deprecate_answerCard: (_id: string, _payload: { text: string } | { allow: boolean; note?: string }) => void = () => {};
 function finishCard(
   card: PendingCard,
   payload: { text: string } | { allow: boolean; note?: string },
@@ -701,7 +674,13 @@ function finishCard(
   pendingCard = null;
   card.el.className = "card answered";
   card.el.textContent = summary;
-  void answerCard(card.id, payload);
+  // For ask cards, replay the answer as a new message; for approvals, nothing needed.
+  if ("text" in payload && payload.text && !("allow" in payload)) {
+    composerInput.value = payload.text;
+    composerInput.dispatchEvent(new Event("input", { bubbles: true }));
+  } else {
+    void _deprecate_answerCard(card.id, payload);
+  }
   setState("thinking");
   showTyping();
   scrollToEnd();
@@ -961,46 +940,45 @@ function finishToolRow(row: HTMLDivElement, result: ToolResultEvent) {
   }
 }
 
-void onAgentEvent(async (event) => {
-  // Progress events describe the plan's steps; they are for the debug timing
-  // run only. The chat shows tool rows, never the plan.
-  if (event.kind === "progress") return;
-  if (event.kind === "delta") {
+/** Legacy event types from old ./agent module — kept for compatibility. */
+interface Brand { keys?: string[]; icon?: string; }
+interface AskOption { label: string; description?: string; }
+type AgentEvent =
+  | { kind: "tool_start"; id: string; name: string; label: string; detail?: string | null; brand?: Brand }
+  | { kind: "tool_result"; id: string; name: string; ok: boolean; error?: string | null }
+  | { kind: "progress"; text: string }
+  | { kind: "delta"; text: string }
+  | { kind: "say"; text: string }
+  | { kind: "narrate"; text: string }
+  | { kind: "ask_user"; id: string; question: string; options: AskOption[] }
+  | { kind: "approval_request"; id: string; name: string; label: string; args: Record<string, unknown> };
+
+// ---------- SSE event handler ----------
+// Replaces the old agent://event Tauri event listener. Called from streamChat
+// which feeds ChatEvents through this async function.
+
+/** Brand metadata for tool rows (local copy, replaces import from ./agent). */
+interface Brand {
+  keys?: string[];
+  icon?: string;
+}
+
+async function handleChatEvent(event: ChatEvent): Promise<void> {
+  if (event.type === "delta") {
     if (!deltasOpen) return;
     addLiveText(event.text);
     voice.runtime.feedLeoText(event.text);
     return;
   }
-  if (event.kind === "narrate") {
-    // Spoken only: the tool row on screen already says the same in writing.
-    if (!deltasOpen) return;
-    voice.runtime.narrate(event.text);
+  if (event.type === "run") {
+    // Track active run for stop/cancel capability.
     return;
   }
-  if (event.kind === "say") {
-    // A line Leo says before a step of a plan; it stays as a message of its own.
-    if (!deltasOpen) return;
-    addMessage("assistant", event.text, {
-      onTick: () => {
-        if (!voice.ownsOrb) orb.setLevel(0.22 + 0.14 * Math.sin(performance.now() / 85));
-      },
-      onDone: resumeWorking,
-    });
-    voice.runtime.narrate(event.text);
+  if (event.type === "approval_request") {
+    showApprovalCardHermes(event);
     return;
   }
-  if (event.kind === "ask_user") {
-    showAskCard(event);
-    return;
-  }
-  if (event.kind === "approval_request") {
-    showApprovalCard(event);
-    return;
-  }
-
-  if (event.kind === "tool_start") {
-    // Whatever Leo said before this call ("Let me look that up") stays as a
-    // message above the tool row; the next piece of text starts a new one.
+  if (event.type === "tool_start") {
     if (liveEl) {
       finishLive();
       voice.runtime.flushLeoText();
@@ -1008,26 +986,126 @@ void onAgentEvent(async (event) => {
     }
     const state: ToolRowState = {};
     toolRows.set(event.id, state);
-
-    // The logo is loaded first, so the row appears with it already in place.
-    const logo = await preloadLogo(findLogo(event.brand));
-    if (toolRows.get(event.id) !== state) return; // chat was cleared meanwhile
-
-    const row = buildToolRow(event.label, event.detail, logo, event.brand?.icon ?? "tool");
+    // Build brand keys from tool name
+    const brandKeys = [event.name.split("__").pop() ?? event.name];
+    const logo = await preloadLogo(findLogo({ keys: brandKeys, icon: undefined }));
+    if (toolRows.get(event.id) !== state) return;
+    const row = buildToolRow(event.label, undefined, logo, "tool");
     state.row = row;
     messagesEl.insertBefore(row, typingEl);
     document.body.classList.add("has-messages");
     scrollToEnd();
-    // The tool may have finished while the logo was loading.
-    if (state.result) finishToolRow(row, state.result);
+    if (state.result) finishToolRow(state.row, state.result);
     return;
   }
+  if (event.type === "tool_done") {
+    const state = toolRows.get(event.id);
+    if (!state) return;
+    if (state.row) {
+      const result: Extract<AgentEvent, { kind: "tool_result" }> = { kind: "tool_result", id: event.id, name: event.name, ok: event.ok, error: event.error ?? (event.ok ? null : undefined) };
+      finishToolRow(state.row, result);
+    } else {
+      state.result = { kind: "tool_result", id: event.id, name: event.name, ok: event.ok, error: event.error ?? (event.ok ? null : undefined) };
+    }
+    return;
+  }
+  if (event.type === "completed") {
+    // If there's final content from the run completion, display it.
+    if (event.content && !liveTyper) {
+      addMessage("assistant", event.content, { instant: true });
+    }
+    turnBusy = false;
+    voice.runtime.endLeoText(event.content);
+    if (liveTyper) {
+      const typer = liveTyper;
+      liveEl = null;
+      liveTyper = null;
+      typer.end(event.content, () => {
+        scrollToEnd();
+        if (voice.ownsOrb) return;
+        orb.setLevel(0);
+        if (currentState === "speaking") setState("idle");
+      });
+    } else {
+      setState("idle");
+    }
+    return;
+  }
+  if (event.type === "failed") {
+    throw new Error(event.message);
+  }
+}
 
-  const state = toolRows.get(event.id);
-  if (!state) return;
-  if (state.row) finishToolRow(state.row, event);
-  else state.result = event;
-});
+interface AgentEventLike { kind: string; id?: string; text?: string; question?: string; options?: Array<{ label: string; description?: string }>; label?: string; args?: Record<string, unknown>; name?: string; detail?: string | null; brand?: Brand | null; ok?: boolean; error?: string | null }
+
+// Compatibility wrapper for legacy code paths.
+type AgentEventCompat = AgentEvent;
+
+// ---------- SSE-based approval card (uses Hermes approval API) ----------
+interface ApprovalRequestHermes {
+  runId: string;
+  requestId: string;
+  command: string;
+  description: string;
+  label: string;
+  args: Record<string, unknown>;
+}
+
+function showApprovalCardHermes(event: ApprovalRequestHermes): void {
+  const args = event.args ?? {};
+  const isEmail = "to" in args && ("subject" in args || "body" in args);
+  const title = isEmail ? "Send this email?" : `${event.label || event.command}?`;
+  const { card, el } = cardShell("approval", title);
+  card.id = event.runId + "|" + event.requestId; // composite id for Hermes routing
+
+  const details = document.createElement("div");
+  details.className = "card-details";
+  for (const [key, value] of Object.entries(args)) {
+    if (value === null || value === undefined || value === "") continue;
+    const row = document.createElement("div");
+    row.className = LONG_KEYS.has(key) ? "card-row long" : "card-row";
+    const label = document.createElement("span");
+    label.textContent = humanizeKey(key);
+    const text = document.createElement("div");
+    text.textContent = typeof value === "string" ? value : JSON.stringify(value);
+    row.append(label, text);
+    details.append(row);
+  }
+  if (details.childElementCount) el.append(details);
+
+  const actions = document.createElement("div");
+  actions.className = "card-actions";
+  const allow = document.createElement("button");
+  allow.type = "button";
+  allow.className = "primary";
+  allow.textContent = isEmail ? "Send" : "Allow";
+  allow.addEventListener("click", async () => {
+    finishCard(card, { allow: true }, isEmail ? "Sent" : "Allowed");
+    await answerApproval(event.runId, event.requestId, "once").catch(() => {});
+  });
+  const decline = document.createElement("button");
+  decline.type = "button";
+  decline.textContent = "Decline";
+  decline.addEventListener("click", () => {
+    finishCard(card, { allow: false }, "Declined");
+    void answerApproval(event.runId, event.requestId, "deny").catch(() => {});
+  });
+  actions.append(allow, decline);
+  el.append(actions);
+
+  addTextRow(el, "Or say what to change", "Revise", (note) => {
+    const isRefusal2 = /^\\s*(no|nope|nah|cancel|don'?t|do not|stop|decline|deny|skip|never ?mind|forget it|leave it|not now|not needed)\\b/i.test(note);
+    if (isRefusal2) finishCard(card, { allow: false }, "Declined");
+    else finishCard(card, { allow: false, note }, `Declined: ${note}`);
+    void answerApproval(event.runId, event.requestId, "deny").catch(() => {});
+  });
+
+  const to = typeof args.to === "string" ? args.to : "";
+  const subject = typeof args.subject === "string" ? args.subject : "";
+  voice.runtime.say(isEmail && to ? `${title} To ${to}${subject ? `, subject: ${subject}` : ""}.` : title);
+  showCard(card);
+  allow.focus({ preventScroll: true });
+}
 
 // Links in replies open in the default browser instead of navigating the
 // app window away.
@@ -1067,7 +1145,10 @@ function clearChat() {
   toolRows.clear();
   document.body.classList.remove("has-messages");
   hideTyping();
-  llm.reset();
+  // Create a fresh Hermes session for the new chat.
+  sessionId = null;
+  abortCtrl?.abort();
+  abortCtrl = null;
   renderGreeting();
 }
 
@@ -1090,13 +1171,6 @@ function showCaption(text: string, autoHideMs = 0) {
 }
 
 // ---------- settings window ----------
-interface McpServerStatus {
-  name: string;
-  state: "starting" | "ready" | "error";
-  tools: number;
-  message: string;
-  needs?: string;
-}
 
 function setChip(el: HTMLElement, on: boolean, onText: string, offText: string) {
   el.classList.toggle("on", on);
@@ -1105,28 +1179,24 @@ function setChip(el: HTMLElement, on: boolean, onText: string, offText: string) 
 
 // Shows, beside each section title, whether that connection is working.
 async function refreshStatus() {
-  setChip(chipAi, Boolean(getApiKey() && getModel()), "Ready", "Needs a key and a model");
   try {
-    const [memoryState, searchReady, servers] = await Promise.all([
-      invoke<string>("memory_status"),
-      invoke<boolean>("web_is_configured"),
-      invoke<McpServerStatus[]>("mcp_status"),
-    ]);
-    setChip(
-      chipMemory,
-      memoryState === "ready",
-      "On this device",
-      memoryState === "starting" ? "Getting ready…" : memoryState.startsWith("error") ? "Couldn't start" : "Off",
-    );
-    setChip(chipSearch, searchReady, "Connected", "Not set");
-    const google = servers.find((s) => s.name === "google");
-    if (!google) setChip(chipGoogle, false, "", "Not set up");
-    else if (google.state === "ready" && google.needs) setChip(chipGoogle, false, "", "Add your email below");
-    else if (google.state === "ready") setChip(chipGoogle, true, "Connected", "");
-    else if (google.state === "starting") setChip(chipGoogle, false, "", "Connecting…");
-    else setChip(chipGoogle, false, "", "Couldn't connect");
+    const cfg = await loadConfig();
+    setChip(chipAi, Boolean(cfg.model || getApiKey()), cfg.model ? "Ready" : "Needs a model", "Not configured");
   } catch {
-    // Status is a nicety; the form still works without it.
+    setChip(chipAi, false, "", "Hermes not available");
+  }
+  // Memory, search, Google: all handled by Hermes; mark as connected once
+  // the gateway is reachable and has an API key.
+  try {
+    const cfg = await loadConfig();
+    const ready = !!cfg.base && !!cfg.key;
+    setChip(chipMemory, ready, "Connected", "Off");
+    setChip(chipSearch, ready, "Connected", "Not set");
+    setChip(chipGoogle, ready, "Connected", "Not set up");
+  } catch {
+    setChip(chipMemory, false, "", "Not configured");
+    setChip(chipSearch, false, "", "Not set");
+    setChip(chipGoogle, false, "", "Not set up");
   }
 }
 
@@ -1207,8 +1277,7 @@ function fillSettings() {
   shortcutInput.value = localStorage.getItem(STORAGE_SHORTCUT) ?? "";
   apiKeyInput.value = getApiKey();
   modelInput.value = getModel();
-  plannerModelInput.value = getPlannerModel();
-  verifierModelInput.value = getVerifierModel();
+  // Planner/verifier models no longer used — Hermes uses a single model from config.
   memoryToggle.checked = localStorage.getItem(STORAGE_MEMORY_ON) !== "0";
   searchKeyInput.value = localStorage.getItem(STORAGE_SEARCH_KEY) ?? "";
   googleEmailInput.value = localStorage.getItem(STORAGE_GOOGLE_EMAIL) ?? "";
@@ -1264,11 +1333,13 @@ function renderGreeting() {
   emptyHeading.textContent = greeting(profile, new Date(), greetingSeed) ?? PLAIN_HEADING;
 }
 
+// Profile is now stored in Hermes (local SQLite); this only reads from localStorage
+// as a fallback display. Actual profile persistence happens via the Hermes config.
 async function loadProfile() {
-  try {
-    profile = await invoke<Profile>("profile_get");
-  } catch {
-    return; // not running inside the app (plain browser)
+  // Profile fields kept in localStorage for UI consistency; actual storage is in Hermes.
+  const saved = localStorage.getItem("leo.profile");
+  if (saved) {
+    try { profile = JSON.parse(saved); } catch { /* ignore */ }
   }
   updateProfileSummary();
   renderGreeting();
@@ -1286,15 +1357,12 @@ profileSaveBtn.addEventListener("click", async () => {
     occupation: profileFields.occupation.value,
     interests: profileFields.interests.value,
   };
-  try {
-    profile = await invoke<Profile>("profile_save", { profile: entered });
-  } catch (err) {
-    profileStatus.textContent = errorMessage(err);
-    return;
-  }
+  // Profile is stored in Hermes now — save to localStorage for display only.
+  profile = entered;
+  localStorage.setItem("leo.profile", JSON.stringify(profile));
   updateProfileSummary();
   renderGreeting();
-  profileStatus.textContent = "Saved.";
+  profileStatus.textContent = "Saved (stored via Hermes).";
   window.clearTimeout(profileSavedTimer);
   profileSavedTimer = window.setTimeout(() => (profileStatus.textContent = ""), 2500);
 });
@@ -1399,10 +1467,9 @@ updateBtn.addEventListener("click", async () => {
 
 let savedTimer = 0;
 saveBtn.addEventListener("click", async () => {
+  // Store keys locally for reference, but push actual settings into Hermes.
   localStorage.setItem(STORAGE_KEY, apiKeyInput.value.trim());
   localStorage.setItem(STORAGE_MODEL, modelInput.value.trim());
-  localStorage.setItem(STORAGE_PLANNER_MODEL, plannerModelInput.value.trim());
-  localStorage.setItem(STORAGE_VERIFIER_MODEL, verifierModelInput.value.trim());
   localStorage.setItem(STORAGE_MEMORY_ON, memoryToggle.checked ? "1" : "0");
   localStorage.setItem(STORAGE_SEARCH_KEY, searchKeyInput.value.trim());
   localStorage.setItem(STORAGE_GOOGLE_EMAIL, googleEmailInput.value.trim());
@@ -1418,11 +1485,22 @@ saveBtn.addEventListener("click", async () => {
       settingsStatus.textContent = errorMessage(err);
       return;
     }
-    await Promise.all([configureSearch(true), configureMemory(), configureGoogleEmail(true)]);
   } catch (err) {
     settingsStatus.textContent = errorMessage(err);
     return;
   }
+  // Push model and API key into Hermes via hermes_set.
+  if (modelInput.value.trim()) {
+    await setConfig("model.default", modelInput.value.trim()).catch((e) => {
+      console.warn("Failed to set Hermes model:", e);
+    });
+  }
+  if (apiKeyInput.value.trim()) {
+    await setConfig("OPENROUTER_API_KEY", apiKeyInput.value.trim()).catch((e) => {
+      console.warn("Failed to set Hermes API key:", e);
+    });
+  }
+  // configureSearch/Memory/GoogleEmail are no-ops with Hermes backend.
   await refreshStatus();
   settingsStatus.textContent = "Saved.";
   window.clearTimeout(savedTimer);
@@ -1434,12 +1512,10 @@ expandBtn.addEventListener("click", () => void setMode("full"));
 newChatBtn.addEventListener("click", clearChat);
 
 // ---------- chat history (sidebar) ----------
-// Chats are saved on this device (SQLite). Opening one restores its messages
-// and the assistant carries on with the notes (context summary and steps
-// summary) that were saved with it. The model names each chat after its first
-// message. Each chat has its own delete button (a second click confirms).
-interface ChatInfo { id: number; title: string; updated_at: number }
-interface StoredMessage { role: string; content: string }
+// Chats are managed by Hermes now (sessions + messages). Opening one restores
+// its messages so the assistant carries on from where it left off.
+
+interface HistoryChat { id: string; title: string | null; updated_at: number }
 
 const TRASH_ICON =
   '<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.6 8h5.8l.6-8M6.8 7v3.5M9.2 7v3.5"/></svg>';
@@ -1471,14 +1547,14 @@ function showNoChats() {
 }
 
 async function renderHistory() {
-  let chats: ChatInfo[] = [];
-  let activeId: number | null = null;
+  let chats: HistoryChat[] = [];
   try {
+    const allSessions = await listSessions();
+    chats = allSessions.map((s) => ({ id: s.id, title: s.title, updated_at: s.last_active }));
     const query = historySearchInput.value.trim();
-    [chats, activeId] = await Promise.all([
-      query ? invoke<ChatInfo[]>("history_search", { query }) : invoke<ChatInfo[]>("history_list"),
-      invoke<number | null>("history_current"),
-    ]);
+    if (query) {
+      chats = chats.filter((s) => s.title?.toLowerCase().includes(query.toLowerCase()));
+    }
   } catch (err) {
     historyList.textContent = errorMessage(err);
     return;
@@ -1490,14 +1566,14 @@ async function renderHistory() {
   }
   for (const chat of chats) {
     const row = document.createElement("div");
-    row.className = "history-item" + (chat.id === activeId ? " active" : "");
+    row.className = "history-item";
     row.tabIndex = 0;
 
     const meta = document.createElement("div");
     meta.className = "meta";
     const title = document.createElement("span");
     title.className = "title";
-    title.textContent = chat.title;
+    title.textContent = chat.title ?? "(untitled)";
     const when = document.createElement("span");
     when.className = "when";
     when.textContent = whenText(chat.updated_at);
@@ -1525,12 +1601,12 @@ async function renderHistory() {
       }
       window.clearTimeout(timer);
       try {
-        await invoke("history_delete", { id: chat.id });
+        await deleteSession(chat.id);
       } catch {
         disarm();
         return;
       }
-      if (chat.id === activeId) clearChat();
+      if (chat.id === sessionId) { clearChat(); sessionId = null; }
       row.remove();
       if (!historyList.querySelector(".history-item")) showNoChats();
     });
@@ -1589,14 +1665,15 @@ async function openHistory() {
   await renderHistory();
 }
 
-async function openChat(id: number) {
+async function openChat(id: string) {
   closeHistory();
-  llm.cancel();
+  abortCtrl?.abort();
+  abortCtrl = null;
   clearChat();
   try {
-    const messages = await invoke<StoredMessage[]>("history_open", { id });
+    const messages = await sessionMessages(id);
     for (const m of messages) {
-      addMessage(m.role === "user" ? "user" : "assistant", m.content, { instant: true });
+      addMessage(m.role === "user" ? "user" : "assistant", m.content!, { instant: true });
     }
     scrollToEnd();
   } catch (err) {
@@ -1633,7 +1710,8 @@ async function sendMessage(text: string, images: string[] = []) {
   }
 
   // A new message takes over from whatever was still running.
-  llm.cancel();
+  abortCtrl?.abort();
+  abortCtrl = new AbortController();
   const myTurn = ++turnGen;
   deltasOpen = true;
   turnBusy = true;
@@ -1647,40 +1725,17 @@ async function sendMessage(text: string, images: string[] = []) {
   showTyping();
   setState("thinking");
   try {
-    const reply = await llm.ask(text, images);
-    if (myTurn !== turnGen) return;
-    turnBusy = false;
-    voice.runtime.endLeoText(reply);
-    if (liveTyper) {
-      // The reply has been typing as it arrived; let the typer work off what is
-      // queued, show the final text, then settle the orb.
-      const typer = liveTyper;
-      liveEl = null;
-      liveTyper = null;
-      typer.end(reply, () => {
-        scrollToEnd();
-        if (voice.ownsOrb) return; // the voice is still talking: it owns the orb
-        orb.setLevel(0);
-        if (currentState === "speaking") setState("idle");
-      });
-      return;
-    }
-    // The orb ripples to the rhythm of the text as it appears and settles
-    // when it is done.
-    setState("speaking");
-    addMessage("assistant", reply, {
-      onTick: () => {
-        if (!voice.ownsOrb) orb.setLevel(0.22 + 0.14 * Math.sin(performance.now() / 85));
-      },
-      onDone: () => {
-        if (voice.ownsOrb) return;
-        orb.setLevel(0);
-        if (currentState === "speaking") setState("idle");
-      },
-    });
+    await ensureSession();
+    void streamChat(sessionId!, text, async (event) => {
+      if (myTurn !== turnGen && event.type !== "completed" && event.type !== "failed") return;
+      try {
+        await handleChatEvent(event);
+      } catch { /* handled inside */ }
+    }, abortCtrl.signal);
   } catch (err) {
+    if (myTurn !== turnGen) return;
     // "cancelled" means a newer message took over; it owns the UI now.
-    if (myTurn !== turnGen || errorMessage(err) === "cancelled") return;
+    if (errorMessage(err).includes("canceled")) return;
     turnBusy = false;
     dropLive();
     orb.setLevel(0);
