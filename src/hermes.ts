@@ -79,8 +79,14 @@ export async function listSessions(): Promise<SessionInfo[]> {
   return r.data.filter((s) => !s.hidden && !s.archived && !s.is_internal_child && s.message_count > 0).sort((a, b) => b.last_active - a.last_active);
 }
 
+/** Leo's identity — used so the model knows who it is (answers "who are you" correctly). */
+const LEO_PERSONA = JSON.stringify({
+  name: "Leo",
+  description: "An AI assistant with a living 3D orb for Windows",
+});
+
 export async function createSession(): Promise<string> {
-  const r = await json<{ session: { id: string } }>("/api/sessions", { method: "POST", body: "{}" });
+  const r = await json<{ session: { id: string } }>("/api/sessions", { method: "POST", body: LEO_PERSONA });
   return r.session.id;
 }
 
